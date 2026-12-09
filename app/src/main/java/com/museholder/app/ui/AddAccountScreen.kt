@@ -265,7 +265,7 @@ fun AddAccountScreen(
             }
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
-                value = customTimezone,
+                value = customTimezone.orEmpty(),
                 onValueChange = { typed ->
                     selectedTimezone = typed.trim().ifEmpty { null }
                 },
