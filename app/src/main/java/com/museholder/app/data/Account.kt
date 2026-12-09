@@ -12,6 +12,14 @@ import java.util.UUID
  *
  * Treat a session cookie like a password: anyone who has it can act as
  * the account. Do not share it and do not paste it into any chat.
+ *
+ * Per-account network settings (both nullable = use the system default):
+ * - [timezone]: an IANA time-zone id (e.g. "Asia/Jakarta") that the
+ *   account's WebView pretends to be in. Null means the system time zone.
+ * - [proxy]: "http://host:port" or "socks5://[user:pass@]host:port".
+ *   Used by the app's HTTP/API connections to hide the user's real IP.
+ *   Null means the system network. The proxy string can contain a
+ *   password, so it is never shown in [toString] and never logged.
  */
 data class Account(
     val id: String = UUID.randomUUID().toString(),
@@ -21,13 +29,15 @@ data class Account(
     val lastChatPreview: String = "",
     val lastChatAtMillis: Long = 0L,
     val taskCount: Int = 0,
-    val tasksDone: Int = 0
+    val tasksDone: Int = 0,
+    val timezone: String? = null,
+    val proxy: String? = null
 ) {
-    /** Deliberately leaves the cookie out so an Account can never leak it via logs. */
+    /** Deliberately leaves the cookie and proxy out so an Account can never leak them via logs. */
     override fun toString(): String =
         "Account(id=$id, displayName=$displayName, createdAtMillis=$createdAtMillis, " +
             "lastChatPreview=$lastChatPreview, lastChatAtMillis=$lastChatAtMillis, " +
-            "taskCount=$taskCount, tasksDone=$tasksDone)"
+            "taskCount=$taskCount, tasksDone=$tasksDone, timezone=$timezone)"
 }
 
 /** One chat message stored locally on the device. */
