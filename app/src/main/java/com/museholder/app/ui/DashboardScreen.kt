@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -28,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,6 +41,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.museholder.app.data.Account
 import com.museholder.app.data.AccountStore
+import com.museholder.app.data.ChatGroup
+import com.museholder.app.data.GroupStore
 import com.museholder.app.viewmodel.DashboardViewModel
 import com.museholder.app.viewmodel.DashboardViewModelFactory
 import java.text.SimpleDateFormat
@@ -49,11 +53,18 @@ import java.util.Locale
 @Composable
 fun DashboardScreen(
     store: AccountStore,
+    groupStore: GroupStore,
     onAddAccount: () -> Unit,
-    onOpenChat: (String) -> Unit
+    onOpenChat: (String) -> Unit,
+    onCreateGroup: () -> Unit,
+    onOpenGroup: (String) -> Unit
 ) {
-    val vm: DashboardViewModel = viewModel(factory = DashboardViewModelFactory(store))
+    val vm: DashboardViewModel = viewModel(factory = DashboardViewModelFactory(store, groupStore))
     var accountToDelete by remember { mutableStateOf<Account?>(null) }
+
+    // Muat ulang daftar akun dan grup setiap kali kembali ke dashboard,
+    // supaya grup yang baru dibuat atau dihapus langsung terlihat.
+    LaunchedEffect(Unit) { vm.refresh() }
 
     Scaffold(
         topBar = {
@@ -104,6 +115,38 @@ fun DashboardScreen(
                         onSetActive = { vm.setActive(account.id) },
                         onDelete = { accountToDelete = account }
                     )
+                }
+
+                item {
+                    Text(
+                        "Grup",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(top = 12.dp)
+                    )
+                }
+                if (vm.groups.isEmpty()) {
+                    item {
+                        Text(
+                            "Belum ada grup. Buat grup untuk mengobrol dengan " +
+                                "beberapa akun sekaligus.",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                } else {
+                    items(vm.groups, key = { it.id }) { group ->
+                        GroupCard(
+                            group = group,
+                            accounts = vm.accounts,
+                            onOpen = { onOpenGroup(group.id) }
+                        )
+                    }
+                }
+                item {
+                    OutlinedButton(
+                        onClick = onCreateGroup,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Buat Grup") }
                 }
             }
         }
@@ -203,6 +246,52 @@ private fun AccountCard(
                     OutlinedButton(onClick = onSetActive) { Text("Jadikan Aktif") }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun GroupCard(
+    group: ChatGroup,
+    accounts: List<Account>,
+    onOpen: () -> Unit
+) {
+    val memberNames = group.memberAccountIds.mapNotNull { id ->
+        accounts.firstOrNull { it.id == id }?.displayName
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer
+        )
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Default.Group,
+                    contentDescription = null,
+                    modifier = Modifier.padding(end = 8.dp)
+                )
+                Text(
+                    group.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (memberNames.isEmpty()) {
+                    "Anggota sudah dihapus"
+                } else {
+                    "Anggota: ${memberNames.joinToString(", ")}"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 2
+            )
+            Spacer(Modifier.height(10.dp))
+            Button(onClick = onOpen) { Text("Buka Grup") }
         }
     }
 }
