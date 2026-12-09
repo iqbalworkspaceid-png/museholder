@@ -44,7 +44,10 @@ android {
     }
 
     composeOptions {
-        kotlinCompilerExtensionVersion = "1.6.10"
+        // Harus cocok dengan Kotlin 1.9.23 (lihat build.gradle.kts).
+        // "1.6.10" tidak ada di repo Google/Maven dan butuh Kotlin 2.0,
+        // makanya build #2 gagal di compileDebugKotlin.
+        kotlinCompilerExtensionVersion = "1.5.14"
     }
 
     packaging {
