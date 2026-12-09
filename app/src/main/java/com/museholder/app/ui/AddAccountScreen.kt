@@ -1,6 +1,9 @@
 package com.museholder.app.ui
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,9 +20,11 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -28,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
@@ -35,20 +41,26 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.museholder.app.data.Account
+import com.museholder.app.data.AccountNetwork
 import com.museholder.app.data.AccountStore
+import com.museholder.app.data.ProxyTestOutcome
+import kotlinx.coroutines.launch
 
 /**
  * Add-account screen. The user types the display name and pastes the
- * Muse session cookie here, by hand, inside the app.
+ * Muse session cookie here, by hand, inside the app. Per-account network
+ * settings are optional: a custom proxy (HTTP / SOCKS5) to hide the
+ * user's real IP, and a custom time zone for the account.
  *
  * Security rules enforced by this screen:
  * - The cookie field is masked (password transformation) and has a
  *   show/hide toggle. The value is never shown anywhere else in the app.
- * - The cookie is saved only to EncryptedSharedPreferences via
- *   [AccountStore]. It is never logged, never sent to any server except
- *   Muse's own hosts, and never leaves the device.
+ * - The cookie AND the proxy (which can contain a password) are saved
+ *   only to EncryptedSharedPreferences via [AccountStore]. They are never
+ *   logged, the cookie is never sent anywhere except to Muse's own hosts,
+ *   and neither value is ever shown again after saving. Never share them.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AddAccountScreen(
     store: AccountStore,
@@ -58,7 +70,24 @@ fun AddAccountScreen(
     var displayName by remember { mutableStateOf("") }
     var cookie by remember { mutableStateOf("") }
     var cookieVisible by remember { mutableStateOf(false) }
+    var proxy by remember { mutableStateOf("") }
+    var proxyTesting by remember { mutableStateOf(false) }
+    var proxyTestText by remember { mutableStateOf<String?>(null) }
+    var proxyTestIsError by remember { mutableStateOf(false) }
+    // Null = "Bawaan sistem" (the device time zone).
+    var selectedTimezone by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+
+    val scope = rememberCoroutineScope()
+    // The custom-zone text field only shows a zone that is not one of
+    // the quick chips; typing there overrides the chip selection.
+    val customTimezone = if (selectedTimezone != null &&
+        TIMEZONE_CHIPS.none { it.second == selectedTimezone }
+    ) {
+        selectedTimezone
+    } else {
+        ""
+    }
 
     Scaffold(
         topBar = {
@@ -140,6 +169,118 @@ fun AddAccountScreen(
                     )
                 }
             }
+
+            // ---- Proxy khusus (HTTP / SOCKS5) ----
+            Spacer(Modifier.height(20.dp))
+            Text(
+                "Proxy khusus (HTTP / SOCKS5)",
+                style = MaterialTheme.typography.titleMedium
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = proxy,
+                onValueChange = { proxy = it },
+                label = { Text("Proxy khusus") },
+                placeholder = { Text("http://127.0.0.1:7890 atau socks5://user:pass@host:port") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = {
+                    if (proxyTesting) return@OutlinedButton
+                    proxyTesting = true
+                    proxyTestText = null
+                    scope.launch {
+                        val outcome = AccountNetwork.testProxyConnection(
+                            proxy.trim().ifBlank { null }
+                        )
+                        proxyTesting = false
+                        when (outcome) {
+                            is ProxyTestOutcome.Ok -> {
+                                val location = listOfNotNull(
+                                    outcome.countryCode,
+                                    outcome.city
+                                ).joinToString(" · ")
+                                val muse = outcome.museStatus?.let {
+                                    " · muse.ai: HTTP $it"
+                                } ?: " · muse.ai: tidak terjangkau"
+                                proxyTestIsError = false
+                                proxyTestText =
+                                    (if (outcome.viaProxy) "Proxy terhubung" else "Jaringan sistem terhubung") +
+                                        " · IP keluar ${outcome.exitIp}" +
+                                        (if (location.isNotBlank()) " ($location)" else "") +
+                                        " · ${outcome.latencyMs}ms" + muse
+                            }
+                            is ProxyTestOutcome.Err -> {
+                                proxyTestIsError = true
+                                proxyTestText = outcome.message
+                            }
+                        }
+                    }
+                },
+                enabled = !proxyTesting
+            ) {
+                Text(if (proxyTesting) "Menguji..." else "Tes & cek IP")
+            }
+            proxyTestText?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (proxyTestIsError) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    }
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Kosongkan untuk jaringan sistem. Proxy menyembunyikan IP asli " +
+                    "kamu dari server — dipakai untuk koneksi API aplikasi. " +
+                    "WebView tetap memakai jaringan sistem. Proxy (termasuk " +
+                    "password, bila ada) tersimpan terenkripsi di HP ini.",
+                style = MaterialTheme.typography.bodySmall
+            )
+
+            // ---- Zona waktu khusus ----
+            Spacer(Modifier.height(20.dp))
+            Text(
+                "Zona waktu khusus",
+                style = MaterialTheme.typography.titleMedium
+            )
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TIMEZONE_CHIPS.forEach { (label, zoneId) ->
+                    FilterChip(
+                        selected = selectedTimezone == zoneId,
+                        onClick = { selectedTimezone = zoneId },
+                        label = { Text(label) }
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = customTimezone,
+                onValueChange = { typed ->
+                    selectedTimezone = typed.trim().ifEmpty { null }
+                },
+                label = { Text("Zona waktu IANA custom") },
+                placeholder = { Text("mis. America/New_York atau Asia/Jakarta") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Mengatur zona waktu akun sebelum halaman dimuat. Kosongkan " +
+                    "untuk zona waktu sistem.",
+                style = MaterialTheme.typography.bodySmall
+            )
+
             error?.let {
                 Spacer(Modifier.height(12.dp))
                 Text(it, color = MaterialTheme.colorScheme.error)
@@ -147,14 +288,30 @@ fun AddAccountScreen(
             Spacer(Modifier.height(16.dp))
             Button(
                 onClick = {
+                    val proxyText = proxy.trim()
+                    val timezoneText = selectedTimezone?.trim()
                     when {
                         displayName.isBlank() -> error = "Isi nama tampilan dulu."
                         cookie.isBlank() -> error = "Tempel cookie sesi dulu."
+                        timezoneText != null &&
+                            !AccountNetwork.isValidTimeZoneId(timezoneText) ->
+                            error = "Zona waktu \"$timezoneText\" tidak dikenal. " +
+                                "Pakai ID IANA, mis. Asia/Jakarta."
                         else -> {
+                            try {
+                                AccountNetwork.parseProxy(
+                                    proxyText.ifBlank { null }
+                                )
+                            } catch (e: IllegalArgumentException) {
+                                error = e.message
+                                return@Button
+                            }
                             store.addAccount(
                                 Account(
                                     displayName = displayName.trim(),
-                                    sessionCookie = cookie.trim()
+                                    sessionCookie = cookie.trim(),
+                                    timezone = timezoneText?.ifEmpty { null },
+                                    proxy = proxyText.ifEmpty { null }
                                 )
                             )
                             onSaved()
@@ -168,3 +325,16 @@ fun AddAccountScreen(
         }
     }
 }
+
+/** Quick-pick time zones: label to IANA id (null = system default). */
+private val TIMEZONE_CHIPS: List<Pair<String, String?>> = listOf(
+    "Bawaan sistem" to null,
+    "Jakarta" to "Asia/Jakarta",
+    "New York" to "America/New_York",
+    "Los Angeles" to "America/Los_Angeles",
+    "London" to "Europe/London",
+    "Tokyo" to "Asia/Tokyo",
+    "Singapura" to "Asia/Singapore",
+    "Shanghai" to "Asia/Shanghai",
+    "UTC" to "UTC"
+)
