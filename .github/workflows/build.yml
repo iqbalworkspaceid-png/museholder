@@ -1,0 +1,42 @@
+name: Build debug APK
+
+# Build gratis di GitHub Actions setiap push / pull request.
+# Hasilnya (APK debug) bisa diunduh dari tab Actions > artifact "museholder-debug-apk".
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v3
+
+      - name: Build debug APK
+        # gradle-wrapper.jar sengaja tidak ada di repo (file biner), jadi
+        # build memakai Gradle yang dipasang setup-gradle, bukan ./gradlew.
+        run: gradle assembleDebug --stacktrace
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: museholder-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
