@@ -86,6 +86,10 @@ class AccountStore(context: Context) {
         put("lastChatAtMillis", a.lastChatAtMillis)
         put("taskCount", a.taskCount)
         put("tasksDone", a.tasksDone)
+        // Only written when set; accounts saved before these fields
+        // existed simply have no keys, and read back as null below.
+        a.timezone?.let { put("timezone", it) }
+        a.proxy?.let { put("proxy", it) }
     }
 
     private fun accountFromJson(o: JSONObject): Account = Account(
@@ -96,7 +100,9 @@ class AccountStore(context: Context) {
         lastChatPreview = o.optString("lastChatPreview"),
         lastChatAtMillis = o.optLong("lastChatAtMillis"),
         taskCount = o.optInt("taskCount"),
-        tasksDone = o.optInt("tasksDone")
+        tasksDone = o.optInt("tasksDone"),
+        timezone = o.optString("timezone").takeIf { it.isNotBlank() },
+        proxy = o.optString("proxy").takeIf { it.isNotBlank() }
     )
 
     companion object {
