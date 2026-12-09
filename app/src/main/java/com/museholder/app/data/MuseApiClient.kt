@@ -119,7 +119,7 @@ class MuseApiClient {
     private fun parseConversations(raw: String): List<ConversationSummary> {
         return try {
             val root = JSONObject(raw)
-            val arr: JSONArray? = when {
+            val arr = when {
                 root.has("conversations") -> root.optJSONArray("conversations")
                 root.has("data") -> root.optJSONArray("data")
                 else -> null
