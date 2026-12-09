@@ -1,6 +1,7 @@
 package com.museholder.app.ui
 
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
 import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -25,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.museholder.app.data.AccountNetwork
 import com.museholder.app.data.AccountStore
 import com.museholder.app.data.MuseApiConfig
 
@@ -36,6 +38,14 @@ import com.museholder.app.data.MuseApiConfig
  * to Muse (endpoints change, response shape changes, or the account needs
  * a fresh login). The cookie is set into the WebView's cookie jar for the
  * Muse host only, and is never displayed here.
+ *
+ * Per-account time zone: when the account has a custom zone, a JavaScript
+ * snippet ([AccountNetwork.timezoneSpoofScript]) is injected on every
+ * page load so the page's own JavaScript sees that zone instead of the
+ * device zone. Note the honest limit: Android WebView has no public API
+ * for a per-WebView proxy, so the account's proxy does NOT apply here —
+ * the WebView uses the system network. The proxy applies to the app's
+ * HTTP/API connections (see [AccountNetwork.clientForAccount]).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
@@ -47,6 +57,14 @@ fun WebViewScreen(
 ) {
     val account = remember(accountId) { store.getAccount(accountId) }
     var webView by remember { mutableStateOf<WebView?>(null) }
+
+    // Time-zone spoof script for this account, or null for the system zone.
+    // Defensive: an invalid stored zone is ignored instead of crashing.
+    val timezoneScript = remember(accountId) {
+        account?.timezone
+            ?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { AccountNetwork.timezoneSpoofScript(it) }.getOrNull() }
+    }
 
     BackHandler {
         val wv = webView
@@ -83,7 +101,26 @@ fun WebViewScreen(
                 WebView(context).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
-                    webViewClient = WebViewClient()
+                    webViewClient = object : WebViewClient() {
+                        // Inject on every load (started AND finished — the
+                        // page is an SPA, and early injection catches
+                        // scripts that read the time zone at startup).
+                        // JS spoofing only changes what the page's own
+                        // scripts see; server-side signals are untouched.
+                        override fun onPageStarted(
+                            view: WebView?,
+                            url: String?,
+                            favicon: Bitmap?
+                        ) {
+                            super.onPageStarted(view, url, favicon)
+                            timezoneScript?.let { view?.evaluateJavascript(it, null) }
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            super.onPageFinished(view, url)
+                            timezoneScript?.let { view?.evaluateJavascript(it, null) }
+                        }
+                    }
                     // Log this account into the WebView with its stored cookie.
                     CookieManager.getInstance().apply {
                         setAcceptCookie(true)
