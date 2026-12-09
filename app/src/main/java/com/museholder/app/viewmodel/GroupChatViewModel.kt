@@ -74,7 +74,15 @@ class GroupChatViewModel(
         viewModelScope.launch {
             val deferreds = currentMembers.map { member ->
                 async {
-                    val result = api.sendMessage(member, trimmed)
+                    val result = api.sendMessage(
+                        member,
+                        trimmed,
+                        onPartial = { partial ->
+                            // Stream this member's reply into its
+                            // placeholder while it is still typing.
+                            updatePlaceholder(member.id, partial)
+                        }
+                    )
                     val replyText = when (result) {
                         is ApiResult.Ok -> result.value
                         is ApiResult.Err -> "Gagal: ${result.message}"
@@ -85,6 +93,16 @@ class GroupChatViewModel(
             }
             deferreds.awaitAll()
             sending = false
+        }
+    }
+
+    private fun updatePlaceholder(memberId: String, text: String) {
+        messages = messages.map { message ->
+            if (message.senderId == memberId && message.pending) {
+                message.copy(text = text)
+            } else {
+                message
+            }
         }
     }
 

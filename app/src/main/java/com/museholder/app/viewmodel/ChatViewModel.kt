@@ -42,7 +42,10 @@ class ChatViewModel(
         sending = true
         error = null
         viewModelScope.launch {
-            val (updated, err) = repository.send(acc, trimmed)
+            val (updated, err) = repository.send(acc, trimmed) { progress ->
+                // Runs on the main thread: partial replies stream in here.
+                messages = progress
+            }
             messages = updated
             error = err
             // Keep the dashboard preview fresh.

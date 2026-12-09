@@ -1,17 +1,28 @@
 package com.museholder.app.ui
 
+import android.app.Activity
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.museholder.app.MuseHolderApp
 import com.museholder.app.data.ChatRepository
 import com.museholder.app.data.GroupStore
+import com.museholder.app.data.LibraryStore
 import com.museholder.app.data.MuseApiClient
+import com.museholder.app.data.ThemeMode
 
 object Routes {
     const val DASHBOARD = "dashboard"
@@ -20,6 +31,7 @@ object Routes {
     const val WEBVIEW = "webview/{accountId}"
     const val CREATE_GROUP = "create_group"
     const val GROUP_CHAT = "group_chat/{groupId}"
+    const val LIBRARY = "library"
 
     fun chat(accountId: String) = "chat/$accountId"
     fun webview(accountId: String) = "webview/$accountId"
@@ -27,13 +39,41 @@ object Routes {
 }
 
 @Composable
-fun AppNav() {
+fun AppNav(
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
+    onThemeModeChange: (ThemeMode) -> Unit = {}
+) {
     val navController = rememberNavController()
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var backPressedOnce by remember { mutableStateOf(false) }
+
+    // Tombol kembali HP: mundur mengikuti urutan layar sampai halaman utama.
+    // Di halaman utama, sekali tekan tidak langsung keluar — tekan 2x baru keluar.
+    BackHandler(enabled = true) {
+        val current = navController.currentDestination?.route
+        if (current == Routes.DASHBOARD) {
+            if (backPressedOnce) {
+                (context as? Activity)?.finish()
+            } else {
+                backPressedOnce = true
+                Toast.makeText(context, "Tekan sekali lagi untuk keluar", Toast.LENGTH_SHORT).show()
+                scope.launch {
+                    delay(2000)
+                    backPressedOnce = false
+                }
+            }
+        } else {
+            backPressedOnce = false
+            navController.popBackStack()
+        }
+    }
+
     val app = context.applicationContext as MuseHolderApp
     val store = app.accountStore
     val chatRepository = remember { ChatRepository(context.applicationContext) }
     val groupStore = remember { GroupStore(context.applicationContext) }
+    val libraryStore = remember { LibraryStore(context.applicationContext) }
     val apiClient = remember { MuseApiClient() }
 
     NavHost(navController = navController, startDestination = Routes.DASHBOARD) {
@@ -41,10 +81,12 @@ fun AppNav() {
             DashboardScreen(
                 store = store,
                 groupStore = groupStore,
+                chatRepository = chatRepository,
                 onAddAccount = { navController.navigate(Routes.ADD_ACCOUNT) },
                 onOpenChat = { accountId -> navController.navigate(Routes.chat(accountId)) },
                 onCreateGroup = { navController.navigate(Routes.CREATE_GROUP) },
-                onOpenGroup = { groupId -> navController.navigate(Routes.groupChat(groupId)) }
+                onOpenGroup = { groupId -> navController.navigate(Routes.groupChat(groupId)) },
+                onOpenLibrary = { navController.navigate(Routes.LIBRARY) }
             )
         }
         composable(Routes.ADD_ACCOUNT) {
@@ -64,7 +106,8 @@ fun AppNav() {
                 chatRepository = chatRepository,
                 accountId = accountId,
                 onBack = { navController.popBackStack() },
-                onOpenWeb = { navController.navigate(Routes.webview(accountId)) }
+                onOpenWeb = { navController.navigate(Routes.webview(accountId)) },
+                onFixCookie = { navController.navigate(Routes.ADD_ACCOUNT) }
             )
         }
         composable(
@@ -98,6 +141,17 @@ fun AppNav() {
                 groupId = groupId,
                 onBack = { navController.popBackStack() },
                 onGroupDeleted = { navController.popBackStack() }
+            )
+        }
+        composable(Routes.LIBRARY) {
+            LibraryScreen(
+                store = store,
+                chatRepository = chatRepository,
+                groupStore = groupStore,
+                libraryStore = libraryStore,
+                themeMode = themeMode,
+                onThemeModeChange = onThemeModeChange,
+                onBack = { navController.popBackStack() }
             )
         }
     }

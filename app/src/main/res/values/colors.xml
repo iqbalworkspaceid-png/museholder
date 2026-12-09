@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#6C4CF1</color>
+    <!-- Latar ikon launcher: sama dengan latar gelap gambar ikon baru. -->
+    <color name="ic_launcher_background">#272727</color>
 </resources>

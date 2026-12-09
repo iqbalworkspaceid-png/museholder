@@ -1,7 +1,13 @@
 package com.museholder.app.data
 
+import android.os.Handler
+import android.os.Looper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 
 /** Result of an API call. Errors carry a user-facing message in Indonesian. */
 sealed class ApiResult<out T> {
@@ -18,66 +24,219 @@ sealed class ApiResult<out T> {
  * `Cookie` header to Muse's own hosts only, over HTTPS. The cookie value
  * is never logged and never stored anywhere by this class.
  *
- * Each call opens a fresh gateway for the account and closes it when
- * done: a gateway is bound to one VM and its Noise decrypt is stateful,
- * so sharing one connection across concurrent sends (e.g. group chat)
- * would corrupt it.
+ * One gateway per account is KEPT OPEN and reused across sends: the user
+ * logs in once and the same connection carries every later message, so
+ * only the first message pays the login + handshake cost. Sends for the
+ * same account are serialised with a per-account Mutex, because a
+ * gateway's Noise decrypt is stateful and concurrent readers corrupt
+ * it. Group chat is safe by construction: each member is a different
+ * account with its own gateway.
+ *
+ * If a connection dies (proxy drop, network change, idle socket closed
+ * by the server), the next send reconnects by itself: a failure that
+ * happened before the message was sent is retried once on a fresh
+ * gateway; a failure after the message was sent is reported honestly
+ * instead of risking a double send. A dead gateway is always dropped,
+ * so the following message starts clean.
  *
  * If a call fails, the app offers the WebView fallback, which uses the
  * real Muse web app and always works as long as the cookie is valid.
  */
 class MuseApiClient {
 
-    /** Send one message and return the assistant's reply text. */
+    // One open gateway per account id, plus one lock per account id.
+    private val gateways = ConcurrentHashMap<String, MuseGateway>()
+    private val locks = ConcurrentHashMap<String, Mutex>()
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private fun lockFor(accountId: String): Mutex =
+        locks.getOrPut(accountId) { Mutex() }
+
+    /** Returns the account's live gateway, opening one when needed. */
+    private fun gatewayFor(account: Account): MuseGateway {
+        gateways[account.id]?.let { return it }
+        val fresh = MuseGateway.connect(AccountNetwork.clientForAccount(account), account)
+        val existing = gateways.putIfAbsent(account.id, fresh)
+        if (existing != null) {
+            // Another thread connected first; close the spare.
+            try {
+                fresh.close()
+            } catch (_: Exception) {
+            }
+            return existing
+        }
+        return fresh
+    }
+
+    /** Drops the account's gateway (closing the socket) so the next call reconnects. */
+    private fun dropGateway(accountId: String) {
+        gateways.remove(accountId)?.let { gateway ->
+            try {
+                gateway.close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** A failure of the connection itself (as opposed to a server answer). */
+    private fun isConnectionFailure(e: Exception): Boolean =
+        e is MuseGateway.HandshakeException ||
+            e is MuseGateway.TimeoutException ||
+            e is IOException
+
+    /** The account's proxy (if any) is the likely cause of a dead connection. */
+    private fun proxyHint(account: Account): String =
+        if (account.proxy.isNullOrBlank()) {
+            ""
+        } else {
+            " Proxy akun ini mungkin mati — cek proxy-nya, atau kosongkan kolom proxy biar pakai jaringan biasa."
+        }
+
+    /**
+     * Send one message and return the assistant's reply text.
+     *
+     * When [onPartial] is given, it is called on the main thread every
+     * time a new piece of the reply arrives, so the UI can stream the
+     * answer like the web does.
+     */
     suspend fun sendMessage(
         account: Account,
         text: String,
-        conversationId: String? = null
+        conversationId: String? = null,
+        onPartial: ((String) -> Unit)? = null
     ): ApiResult<String> = withContext(Dispatchers.IO) {
-        try {
-            // Per-account client: honours the account's proxy (if any),
-            // otherwise plain system network. See AccountNetwork.
-            val gateway = MuseGateway.connect(AccountNetwork.clientForAccount(account), account)
-            gateway.use {
-                val reply = it.sendChatMessage(
-                    text = text,
-                    sessionId = conversationId,
-                    nodeId = MuseGateway.nodeIdFor(account)
+        lockFor(account.id).withLock {
+            // Partial callbacks arrive on this IO thread; hand them to the
+            // main thread so the caller can touch UI state safely.
+            val mainPartial: ((String) -> Unit)? = onPartial?.let { cb ->
+                { partial: String -> mainHandler.post { cb(partial) } }
+            }
+            try {
+                sendOnce(account, text, conversationId, mainPartial)
+            } catch (e: Exception) {
+                handleSendError(account, e, retried = false) {
+                    // One retry on a fresh gateway, but ONLY when the
+                    // message was never sent. If chat.stream already
+                    // fired, a retry would send the message twice. A
+                    // missing gateway means connect itself failed, so a
+                    // retry is safe there too.
+                    val gateway = gateways[account.id]
+                    val neverSent = gateway == null || !gateway.streamOpened
+                    if (neverSent && isConnectionFailure(e)) {
+                        dropGateway(account.id)
+                        sendOnce(account, text, conversationId, mainPartial)
+                    } else {
+                        throw e
+                    }
+                }
+            }
+        }
+    }
+
+    /** One send attempt on the account's (possibly freshly opened) gateway. */
+    private fun sendOnce(
+        account: Account,
+        text: String,
+        conversationId: String?,
+        onPartial: ((String) -> Unit)?
+    ): ApiResult<String> {
+        val gateway = gatewayFor(account)
+        val reply = gateway.sendChatMessage(
+            text = text,
+            sessionId = conversationId,
+            nodeId = MuseGateway.nodeIdFor(account),
+            onPartial = onPartial
+        )
+        return ApiResult.Ok(reply)
+    }
+
+    /**
+     * Maps a send failure to an [ApiResult.Err]. When [retry] is given it
+     * runs once for retryable failures; a second failure is mapped too.
+     */
+    private fun handleSendError(
+        account: Account,
+        e: Exception,
+        retried: Boolean,
+        retry: (() -> ApiResult<String>)?
+    ): ApiResult<String> {
+        when (e) {
+            is MuseAuth.AuthException -> {
+                return ApiResult.Err(
+                    "Sesi akun ini sudah tidak berlaku. Hapus akun lalu tambah lagi " +
+                        "dengan cookie baru."
                 )
-                ApiResult.Ok(reply)
             }
-        } catch (e: MuseAuth.AuthException) {
-            ApiResult.Err(
-                "Sesi akun ini sudah tidak berlaku. Hapus akun lalu tambah lagi " +
-                    "dengan cookie baru."
-            )
-        } catch (e: MuseAuth.VmUnavailableException) {
-            ApiResult.Err("Server Muse belum siap (VM lagi restart). Coba lagi sebentar lagi.")
-        } catch (e: MuseGateway.GatewayException) {
-            if (e.status == 404) {
-                ApiResult.Err("Obrolan ini sudah tidak ada. Coba buka lewat Web.")
-            } else {
-                ApiResult.Err("Server Muse menjawab ${e.status}. Coba buka lewat Web.")
+            is MuseAuth.VmUnavailableException -> {
+                return ApiResult.Err("Server Muse belum siap (VM lagi restart). Coba lagi sebentar lagi.")
             }
-        } catch (e: MuseGateway.TimeoutException) {
-            ApiResult.Err("${e.message}. Coba cek lewat Web.")
-        } catch (e: MuseGateway.HandshakeException) {
-            ApiResult.Err("${e.message}. Coba buka lewat Web.")
-        } catch (e: Exception) {
-            ApiResult.Err("Tidak bisa terhubung: ${e.message ?: "kesalahan jaringan"}")
+            is MuseGateway.GatewayException -> {
+                if (e.status == 401 || e.status == 403) {
+                    return ApiResult.Err(
+                        "Sesi akun ini sudah tidak berlaku (server menolak). Hapus akun lalu " +
+                            "tambah lagi dengan cookie baru."
+                    )
+                }
+                if (e.status == 404) {
+                    return ApiResult.Err("Obrolan ini sudah tidak ada. Coba buka lewat Web.")
+                }
+                return ApiResult.Err("Server Muse menjawab ${e.status}. Coba buka lewat Web.")
+            }
+            else -> {
+                // The 5-minute "no reply yet" timeout: the message WAS
+                // sent and the connection may still be fine. Never
+                // auto-retry; the user checks the web instead.
+                if (e is MuseGateway.TimeoutException &&
+                    e.message?.contains("belum membalas") == true
+                ) {
+                    return ApiResult.Err("${e.message}. Coba cek lewat Web.")
+                }
+                if (isConnectionFailure(e)) {
+                    // Remember whether the message went out BEFORE
+                    // dropping the gateway: a dead gateway is dropped
+                    // either way so the next message starts clean.
+                    val sentAlready = gateways[account.id]?.streamOpened == true
+                    dropGateway(account.id)
+                    if (!retried && retry != null) {
+                        return try {
+                            retry()
+                        } catch (retryError: Exception) {
+                            handleSendError(account, retryError, retried = true, retry = null)
+                        }
+                    }
+                    return if (sentAlready) {
+                        ApiResult.Err(
+                            "Koneksi putus saat menunggu balasan. Pesan mungkin sudah " +
+                                "terkirim — cek lewat Web dulu sebelum kirim ulang." +
+                                proxyHint(account)
+                        )
+                    } else {
+                        ApiResult.Err(
+                            "Koneksi putus dan tidak bisa nyambung ulang. " +
+                                "Coba kirim lagi sebentar lagi.${proxyHint(account)}"
+                        )
+                    }
+                }
+                return ApiResult.Err("Tidak bisa terhubung: ${e.message ?: "kesalahan jaringan"}")
+            }
         }
     }
 
     /**
      * List the account's conversations (best-effort; empty list on any failure).
+     * Reuses the account's persistent gateway like sends do.
      */
     suspend fun fetchConversations(account: Account): ApiResult<List<ConversationSummary>> =
         withContext(Dispatchers.IO) {
-            try {
-                val gateway = MuseGateway.connect(AccountNetwork.clientForAccount(account), account)
-                gateway.use { ApiResult.Ok(it.listSessions()) }
-            } catch (_: Exception) {
-                ApiResult.Ok(emptyList())
+            lockFor(account.id).withLock {
+                try {
+                    val gateway = gatewayFor(account)
+                    ApiResult.Ok(gateway.listSessions())
+                } catch (e: Exception) {
+                    if (isConnectionFailure(e)) dropGateway(account.id)
+                    ApiResult.Ok(emptyList())
+                }
             }
         }
 }

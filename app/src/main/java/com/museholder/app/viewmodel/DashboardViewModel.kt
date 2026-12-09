@@ -8,11 +8,13 @@ import androidx.lifecycle.ViewModelProvider
 import com.museholder.app.data.Account
 import com.museholder.app.data.AccountStore
 import com.museholder.app.data.ChatGroup
+import com.museholder.app.data.ChatRepository
 import com.museholder.app.data.GroupStore
 
 class DashboardViewModel(
     private val store: AccountStore,
-    private val groupStore: GroupStore
+    private val groupStore: GroupStore,
+    private val chatRepository: ChatRepository? = null
 ) : ViewModel() {
 
     var accounts by mutableStateOf<List<Account>>(emptyList())
@@ -24,6 +26,10 @@ class DashboardViewModel(
     var activeAccountId by mutableStateOf<String?>(null)
         private set
 
+    /** Jumlah total pesan tersimpan di semua akun (data asli, buat statistik). */
+    var totalMessages by mutableStateOf(0)
+        private set
+
     init {
         refresh()
     }
@@ -32,6 +38,9 @@ class DashboardViewModel(
         accounts = store.getAccounts()
         groups = groupStore.getGroups()
         activeAccountId = store.getActiveAccountId()
+        totalMessages = chatRepository?.let { repo ->
+            accounts.sumOf { repo.loadMessages(it.id).size }
+        } ?: 0
     }
 
     fun setActive(id: String) {
@@ -47,12 +56,13 @@ class DashboardViewModel(
 
 class DashboardViewModelFactory(
     private val store: AccountStore,
-    private val groupStore: GroupStore
+    private val groupStore: GroupStore,
+    private val chatRepository: ChatRepository? = null
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         if (modelClass.isAssignableFrom(DashboardViewModel::class.java)) {
-            return DashboardViewModel(store, groupStore) as T
+            return DashboardViewModel(store, groupStore, chatRepository) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class")
     }

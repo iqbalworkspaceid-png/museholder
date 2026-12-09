@@ -58,27 +58,58 @@ class ChatRepository(
     }
 
     /**
-     * Send [text] as [account], append the reply (or an error note), save
-     * the history and return it. Returns the updated message list plus an
-     * error message when the API call failed (null on success).
+     * Send [text] as [account], stream the reply into the chat as it
+     * arrives, save the history and return it. [onProgress] is called
+     * with the updated message list every time a new piece of the reply
+     * arrives, so the UI can show it word by word. Returns the updated
+     * message list plus an error message when the API call failed (null
+     * on success).
      */
-    suspend fun send(account: Account, text: String): Pair<List<ChatMessage>, String?> {
+    suspend fun send(
+        account: Account,
+        text: String,
+        onProgress: (List<ChatMessage>) -> Unit = {}
+    ): Pair<List<ChatMessage>, String?> {
         val messages = loadMessages(account.id).toMutableList()
         messages += ChatMessage(role = "user", text = text)
         saveMessages(account.id, messages)
+        onProgress(messages.toList())
 
-        return when (val result = api.sendMessage(account, text)) {
-            is ApiResult.Ok -> {
-                messages += ChatMessage(role = "assistant", text = result.value)
+        val replyId = java.util.UUID.randomUUID().toString()
+        messages += ChatMessage(
+            id = replyId,
+            role = "assistant",
+            text = "Menunggu jawaban..."
+        )
+        saveMessages(account.id, messages)
+        onProgress(messages.toList())
+
+        val updateReply: (String) -> Unit = { partial ->
+            val index = messages.indexOfFirst { it.id == replyId }
+            if (index >= 0) {
+                messages[index] = messages[index].copy(text = partial)
                 saveMessages(account.id, messages)
+                onProgress(messages.toList())
+            }
+        }
+
+        return when (
+            val result = api.sendMessage(account, text, onPartial = updateReply)
+        ) {
+            is ApiResult.Ok -> {
+                updateReply(result.value)
                 messages to null
             }
             is ApiResult.Err -> {
-                messages += ChatMessage(
-                    role = "system",
-                    text = "Gagal terkirim: ${result.message}"
-                )
-                saveMessages(account.id, messages)
+                val index = messages.indexOfFirst { it.id == replyId }
+                if (index >= 0) {
+                    messages[index] = messages[index].copy(
+                        role = "system",
+                        text = "Gagal terkirim: ${result.message}"
+                    )
+                    saveMessages(account.id, messages)
+                    onProgress(messages.toList())
+                }
                 messages to result.message
             }
         }

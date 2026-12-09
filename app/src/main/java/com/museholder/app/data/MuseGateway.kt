@@ -42,9 +42,14 @@ import kotlin.random.Random
  *
  * All methods are BLOCKING and must be called off the main thread
  * (MuseApiClient runs them on Dispatchers.IO). One gateway serves one
- * account and one send at a time: a fresh gateway is opened per message,
- * so concurrent sends (e.g. group chat) never share Noise state — the
- * Noise decrypt is stateful and concurrent readers corrupt it.
+ * account and is meant to be KEPT OPEN and reused across sends
+ * (MuseApiClient caches one gateway per account): logging in once and
+ * reusing the connection is what makes the second message fast. The
+ * Noise decrypt is stateful, so a gateway must never be used by two
+ * sends at the same time — MuseApiClient serialises sends per account
+ * with a Mutex, and group chat uses one gateway per member account.
+ * If the socket dies, the gateway is useless afterwards: close it and
+ * open a fresh one (see [didSendStream] for whether a retry is safe).
  *
  * Nothing sensitive (cookies, tokens, message bodies) is ever logged.
  */
@@ -410,8 +415,17 @@ class MuseGateway private constructor(
      * Mirrors muse-cli: baseline seq first (a failed baseline aborts the
      * send), then fire chat.stream, then poll history until the first reply
      * and 10 s of silence afterwards (the agent often sends follow-ups).
+     * [onPartial] is called on every poll that finds new text, so the UI
+     * can show the reply word by word like the web does instead of
+     * waiting for the whole answer.
      */
-    fun sendChatMessage(text: String, sessionId: String?, nodeId: String): String {
+    fun sendChatMessage(
+        text: String,
+        sessionId: String?,
+        nodeId: String,
+        onPartial: ((String) -> Unit)? = null
+    ): String {
+        streamOpened = false
         val baseline = lastSeq(sessionId)
         val body = JSONObject().apply {
             put(
@@ -430,10 +444,11 @@ class MuseGateway private constructor(
         // Subscription: the send echo arrives on this stream, but the reply
         // itself is read from history (see class docs).
         openRequest("chat.stream", jsonBody = body)
+        streamOpened = true
 
         val waitMs = 300_000L
         val quietMs = 10_000L
-        val pollMs = 1_000L
+        val pollMs = 800L
         var deadline = System.currentTimeMillis() + waitMs
         var seen = baseline
         val replies = mutableListOf<String>()
@@ -452,6 +467,7 @@ class MuseGateway private constructor(
             if (found.isNotEmpty()) {
                 gotAny = true
                 deadline = System.currentTimeMillis() + quietMs
+                onPartial?.invoke(replies.joinToString("\n\n"))
             }
         }
         if (!gotAny) {
@@ -459,6 +475,18 @@ class MuseGateway private constructor(
         }
         return replies.joinToString("\n\n")
     }
+
+    /**
+     * True once this gateway's current send has fired chat.stream.
+     * A connection failure BEFORE this is true means the message was
+     * never sent, so the caller may safely reconnect and retry. A
+     * failure AFTER it means the message may already be on its way:
+     * retrying would send it twice, so the caller must NOT retry and
+     * should tell the user to check the web instead.
+     */
+    @Volatile
+    var streamOpened: Boolean = false
+        private set
 
     /** Lists the account's conversations (side chats + main chat). */
     fun listSessions(): List<ConversationSummary> {
