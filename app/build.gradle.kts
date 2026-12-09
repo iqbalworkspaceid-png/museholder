@@ -80,6 +80,14 @@ dependencies {
     // HTTP client for the cookie-based Muse API calls.
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
+    // Noise protocol (Noise_XX_25519_AESGCM_SHA256) for the Muse gateway.
+    // Plain-Java implementation (MIT), on Maven Central, with its own
+    // pure-Java Curve25519 fallback, so X25519 works on every API level
+    // (Android's JCE only offers X25519 from API 31). Used only for the
+    // Noise handshake + transport ciphers; protobuf framing is hand-rolled
+    // in NoiseEnvelope.kt so no extra protobuf dependency is needed.
+    implementation("com.github.auties00:noise-java:1.2")
+
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
