@@ -2,13 +2,6 @@ package com.museholder.app.data
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONArray
-import org.json.JSONObject
-import java.util.concurrent.TimeUnit
 
 /** Result of an API call. Errors carry a user-facing message in Indonesian. */
 sealed class ApiResult<out T> {
@@ -17,22 +10,23 @@ sealed class ApiResult<out T> {
 }
 
 /**
- * Cookie-based client for the Muse chat API (MusangAPI pattern).
+ * Cookie-based client for the Muse chat API.
  *
- * Every request sends the account's session cookie as a `Cookie` header to
- * [MuseApiConfig.BASE_URL] only, over HTTPS. The cookie value is never
- * logged and never stored anywhere by this class.
+ * Muse has no plain HTTP REST endpoint for chat: messages travel through
+ * the personal VM gateway over an encrypted Noise WebSocket (see
+ * [MuseGateway]). Every call sends the account's session cookie as a
+ * `Cookie` header to Muse's own hosts only, over HTTPS. The cookie value
+ * is never logged and never stored anywhere by this class.
  *
- * All calls are best-effort: the endpoints are placeholders (see
- * [MuseApiConfig]) and the response parsing is lenient on purpose, so a
- * changed API shape fails with a clear message instead of crashing.
+ * Each call opens a fresh gateway for the account and closes it when
+ * done: a gateway is bound to one VM and its Noise decrypt is stateful,
+ * so sharing one connection across concurrent sends (e.g. group chat)
+ * would corrupt it.
+ *
+ * If a call fails, the app offers the WebView fallback, which uses the
+ * real Muse web app and always works as long as the cookie is valid.
  */
 class MuseApiClient {
-
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(MuseApiConfig.CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        .readTimeout(MuseApiConfig.READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        .build()
 
     /** Send one message and return the assistant's reply text. */
     suspend fun sendMessage(
@@ -41,104 +35,49 @@ class MuseApiClient {
         conversationId: String? = null
     ): ApiResult<String> = withContext(Dispatchers.IO) {
         try {
-            val payload = JSONObject().apply {
-                put("message", text)
-                if (conversationId != null) put("conversation_id", conversationId)
-            }.toString()
-
-            val request = Request.Builder()
-                .url(MuseApiConfig.BASE_URL + MuseApiConfig.SEND_MESSAGE_PATH)
-                .header("Cookie", account.sessionCookie)
-                .header("Content-Type", "application/json")
-                .header("Accept", "application/json")
-                .header("User-Agent", MuseApiConfig.USER_AGENT)
-                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
-                .build()
-
-            http.newCall(request).execute().use { response ->
-                val raw = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    return@withContext ApiResult.Err(
-                        "Server menjawab ${response.code}. Endpoint API mungkin sudah berubah — " +
-                            "coba buka lewat Web."
-                    )
-                }
-                val reply = extractReply(raw)
-                    ?: return@withContext ApiResult.Err(
-                        "Respons server tidak bisa dibaca. Endpoint API mungkin sudah berubah — " +
-                            "coba buka lewat Web."
-                    )
+            // Per-account client: honours the account's proxy (if any),
+            // otherwise plain system network. See AccountNetwork.
+            val gateway = MuseGateway.connect(AccountNetwork.clientForAccount(account), account)
+            gateway.use {
+                val reply = it.sendChatMessage(
+                    text = text,
+                    sessionId = conversationId,
+                    nodeId = MuseGateway.nodeIdFor(account)
+                )
                 ApiResult.Ok(reply)
             }
+        } catch (e: MuseAuth.AuthException) {
+            ApiResult.Err(
+                "Sesi akun ini sudah tidak berlaku. Hapus akun lalu tambah lagi " +
+                    "dengan cookie baru."
+            )
+        } catch (e: MuseAuth.VmUnavailableException) {
+            ApiResult.Err("Server Muse belum siap (VM lagi restart). Coba lagi sebentar lagi.")
+        } catch (e: MuseGateway.GatewayException) {
+            if (e.status == 404) {
+                ApiResult.Err("Obrolan ini sudah tidak ada. Coba buka lewat Web.")
+            } else {
+                ApiResult.Err("Server Muse menjawab ${e.status}. Coba buka lewat Web.")
+            }
+        } catch (e: MuseGateway.TimeoutException) {
+            ApiResult.Err("${e.message}. Coba cek lewat Web.")
+        } catch (e: MuseGateway.HandshakeException) {
+            ApiResult.Err("${e.message}. Coba buka lewat Web.")
         } catch (e: Exception) {
             ApiResult.Err("Tidak bisa terhubung: ${e.message ?: "kesalahan jaringan"}")
         }
     }
 
-    /** List the account's conversations (best-effort; empty list on any failure). */
+    /**
+     * List the account's conversations (best-effort; empty list on any failure).
+     */
     suspend fun fetchConversations(account: Account): ApiResult<List<ConversationSummary>> =
         withContext(Dispatchers.IO) {
             try {
-                val request = Request.Builder()
-                    .url(MuseApiConfig.BASE_URL + MuseApiConfig.CONVERSATIONS_PATH)
-                    .header("Cookie", account.sessionCookie)
-                    .header("Accept", "application/json")
-                    .header("User-Agent", MuseApiConfig.USER_AGENT)
-                    .get()
-                    .build()
-
-                http.newCall(request).execute().use { response ->
-                    val raw = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) {
-                        return@withContext ApiResult.Err("Server menjawab ${response.code}.")
-                    }
-                    ApiResult.Ok(parseConversations(raw))
-                }
-            } catch (e: Exception) {
-                ApiResult.Err("Tidak bisa terhubung: ${e.message ?: "kesalahan jaringan"}")
+                val gateway = MuseGateway.connect(AccountNetwork.clientForAccount(account), account)
+                gateway.use { ApiResult.Ok(it.listSessions()) }
+            } catch (_: Exception) {
+                ApiResult.Ok(emptyList())
             }
         }
-
-    /** Try several common JSON shapes for the assistant's reply text. */
-    private fun extractReply(raw: String): String? {
-        return try {
-            val json = JSONObject(raw)
-            val keys = listOf("reply", "message", "text", "content", "answer")
-            keys.firstNotNullOfOrNull { key ->
-                json.optString(key).takeIf { it.isNotBlank() }
-            } ?: json.optJSONObject("data")?.let { data ->
-                keys.firstNotNullOfOrNull { key ->
-                    data.optString(key).takeIf { it.isNotBlank() }
-                }
-            }
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun parseConversations(raw: String): List<ConversationSummary> {
-        return try {
-            val root = JSONObject(raw)
-            val arr = when {
-                root.has("conversations") -> root.optJSONArray("conversations")
-                root.has("data") -> root.optJSONArray("data")
-                else -> null
-            } ?: return emptyList()
-            List(arr.length()) { i ->
-                val o = arr.getJSONObject(i)
-                ConversationSummary(
-                    id = o.optString("id"),
-                    title = o.optString("title").ifBlank { "Obrolan" },
-                    preview = o.optString("preview"),
-                    updatedAtMillis = o.optLong("updated_at")
-                )
-            }
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
-
-    companion object {
-        private val JSON_MEDIA_TYPE = "application/json".toMediaType()
-    }
 }
