@@ -643,12 +643,19 @@ class MuseGateway private constructor(
         try {
             handshake.localKeyPair.generateKeyPair()
             handshake.start()
-            val msg1 = ByteArray(64)
+            val msg1 = ByteArray(256)
             val len1 = handshake.writeMessage(msg1, 0, ByteArray(0), 0, 0)
             sendRaw(msg1.copyOf(len1))
             val msg2 = recvRaw(HANDSHAKE_TIMEOUT_MS)
-            handshake.readMessage(msg2, 0, msg2.size, ByteArray(16), 0)
-            val msg3 = ByteArray(128)
+            // The gateway's msg2 carries a payload (attestation data in
+            // attested mode). noise-java decrypts the whole remaining
+            // payload into the buffer we give readMessage; the old 16-byte
+            // buffer overflowed with ShortBufferException. Give it room
+            // (muse-cli's Python library sizes its buffer dynamically,
+            // which is why it never hit this).
+            val payload2 = ByteArray(8192)
+            handshake.readMessage(msg2, 0, msg2.size, payload2, 0)
+            val msg3 = ByteArray(256)
             val len3 = handshake.writeMessage(msg3, 0, ByteArray(0), 0, 0)
             sendRaw(msg3.copyOf(len3))
             val pair = handshake.split()
