@@ -8,6 +8,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.jvm.Volatile
 
 /** Result of an API call. Errors carry a user-facing message in Indonesian. */
 sealed class ApiResult<out T> {
@@ -33,16 +34,27 @@ sealed class ApiResult<out T> {
  * account with its own gateway.
  *
  * If a connection dies (proxy drop, network change, idle socket closed
- * by the server), the next send reconnects by itself: a failure that
- * happened before the message was sent is retried once on a fresh
- * gateway; a failure after the message was sent is reported honestly
- * instead of risking a double send. A dead gateway is always dropped,
+ * by the server), the next send reconnects by itself when [autoReconnect]
+ * is on (the default): a failure that happened before the message was
+ * sent is retried once on a fresh gateway; a failure after the message
+ * was sent is reported honestly instead of risking a double send. When
+ * [autoReconnect] is off (mode MANUAL in Pengaturan), the app does not
+ * retry on its own — the user taps "Sambungkan ulang" in the chat
+ * screen, which calls [reconnect]. A dead gateway is always dropped,
  * so the following message starts clean.
  *
  * If a call fails, the app offers the WebView fallback, which uses the
  * real Muse web app and always works as long as the cookie is valid.
  */
 class MuseApiClient {
+
+    /**
+     * Whether sends retry once on a fresh gateway after a connection
+     * failure. Set from Pengaturan (mode Otomatis/Manual). Read on IO
+     * threads, so it is volatile.
+     */
+    @Volatile
+    var autoReconnect: Boolean = true
 
     // One open gateway per account id, plus one lock per account id.
     private val gateways = ConcurrentHashMap<String, MuseGateway>()
@@ -115,21 +127,28 @@ class MuseApiClient {
             try {
                 sendOnce(account, text, conversationId, mainPartial)
             } catch (e: Exception) {
-                handleSendError(account, e, retried = false) {
-                    // One retry on a fresh gateway, but ONLY when the
-                    // message was never sent. If chat.stream already
-                    // fired, a retry would send the message twice. A
-                    // missing gateway means connect itself failed, so a
-                    // retry is safe there too.
-                    val gateway = gateways[account.id]
-                    val neverSent = gateway == null || !gateway.streamOpened
-                    if (neverSent && isConnectionFailure(e)) {
-                        dropGateway(account.id)
-                        sendOnce(account, text, conversationId, mainPartial)
-                    } else {
-                        throw e
+                // In MANUAL mode there is no automatic retry: the user
+                // reconnects by tapping "Sambungkan ulang" instead.
+                val retryBlock: (() -> ApiResult<String>)? = if (autoReconnect) {
+                    {
+                        // One retry on a fresh gateway, but ONLY when the
+                        // message was never sent. If chat.stream already
+                        // fired, a retry would send the message twice. A
+                        // missing gateway means connect itself failed, so a
+                        // retry is safe there too.
+                        val gateway = gateways[account.id]
+                        val neverSent = gateway == null || !gateway.streamOpened
+                        if (neverSent && isConnectionFailure(e)) {
+                            dropGateway(account.id)
+                            sendOnce(account, text, conversationId, mainPartial)
+                        } else {
+                            throw e
+                        }
                     }
+                } else {
+                    null
                 }
+                handleSendError(account, e, retried = false, retry = retryBlock)
             }
         }
     }
@@ -211,6 +230,11 @@ class MuseApiClient {
                                 "terkirim — cek lewat Web dulu sebelum kirim ulang." +
                                 proxyHint(account)
                         )
+                    } else if (!autoReconnect) {
+                        ApiResult.Err(
+                            "Koneksi putus. Pencet tombol \"Sambungkan ulang\" di bawah " +
+                                "begitu proxy sudah normal lagi.${proxyHint(account)}"
+                        )
                     } else {
                         ApiResult.Err(
                             "Koneksi putus dan tidak bisa nyambung ulang. " +
@@ -222,6 +246,49 @@ class MuseApiClient {
             }
         }
     }
+
+    /**
+     * Reconnect on demand: drop the account's current gateway (if any)
+     * and open a fresh one (login + Noise handshake) with the stored
+     * cookie. This is what the "Sambungkan ulang" button calls after a
+     * proxy drop. Returns Ok on a live connection, Err with a
+     * user-facing message otherwise.
+     */
+    suspend fun reconnect(account: Account): ApiResult<Unit> =
+        withContext(Dispatchers.IO) {
+            lockFor(account.id).withLock {
+                dropGateway(account.id)
+                try {
+                    gatewayFor(account)
+                    ApiResult.Ok(Unit)
+                } catch (e: Exception) {
+                    dropGateway(account.id)
+                    when (e) {
+                        is MuseAuth.AuthException -> ApiResult.Err(
+                            "Sesi akun ini sudah tidak berlaku. Hapus akun lalu tambah lagi " +
+                                "dengan cookie baru."
+                        )
+                        is MuseAuth.VmUnavailableException -> ApiResult.Err(
+                            "Server Muse belum siap (VM lagi restart). Coba lagi sebentar lagi."
+                        )
+                        is MuseGateway.GatewayException -> {
+                            if (e.status == 401 || e.status == 403) {
+                                ApiResult.Err(
+                                    "Sesi akun ini sudah tidak berlaku (server menolak). Hapus " +
+                                        "akun lalu tambah lagi dengan cookie baru."
+                                )
+                            } else {
+                                ApiResult.Err("Server Muse menjawab ${e.status}. Coba buka lewat Web.")
+                            }
+                        }
+                        else -> ApiResult.Err(
+                            "Tidak bisa nyambung ulang: ${e.message ?: "kesalahan jaringan"}." +
+                                proxyHint(account)
+                        )
+                    }
+                }
+            }
+        }
 
     /**
      * List the account's conversations (best-effort; empty list on any failure).

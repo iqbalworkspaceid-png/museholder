@@ -181,9 +181,21 @@ fun ChatScreen(
                         }
                         Spacer(Modifier.height(12.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = onOpenWeb) { Text("Buka lewat Web") }
-                            OutlinedButton(onClick = onFixCookie) { Text("Perbarui Cookie") }
+                            Button(
+                                onClick = { vm.reconnect() },
+                                enabled = !vm.reconnecting
+                            ) {
+                                Text(
+                                    if (vm.reconnecting) "Menyambungkan..."
+                                    else "Sambungkan ulang"
+                                )
+                            }
                             TextButton(onClick = { vm.clearError() }) { Text("Tutup") }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = onOpenWeb) { Text("Buka lewat Web") }
+                            OutlinedButton(onClick = onFixCookie) { Text("Perbarui Cookie") }
                         }
                     }
                 }

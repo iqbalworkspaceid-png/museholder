@@ -115,6 +115,12 @@ class ChatRepository(
         }
     }
 
+    /**
+     * Sambungkan ulang akun ini sekarang (login + handshake baru).
+     * Dipakai tombol "Sambungkan ulang" setelah koneksi putus.
+     */
+    suspend fun reconnect(account: Account): ApiResult<Unit> = api.reconnect(account)
+
     fun clearHistory(accountId: String) {
         try {
             chatFile(accountId).delete()

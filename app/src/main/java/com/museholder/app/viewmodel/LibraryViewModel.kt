@@ -80,7 +80,7 @@ class LibraryViewModel(
         }
     }
 
-    fun setFilter(type: LibraryType?) {
+    fun applyFilter(type: LibraryType?) {
         filter = type
     }
 

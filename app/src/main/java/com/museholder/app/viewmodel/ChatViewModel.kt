@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.museholder.app.data.Account
 import com.museholder.app.data.AccountStore
+import com.museholder.app.data.ApiResult
 import com.museholder.app.data.ChatMessage
 import com.museholder.app.data.ChatRepository
 import kotlinx.coroutines.launch
@@ -25,6 +26,9 @@ class ChatViewModel(
         private set
 
     var sending by mutableStateOf(false)
+        private set
+
+    var reconnecting by mutableStateOf(false)
         private set
 
     var error by mutableStateOf<String?>(null)
@@ -56,6 +60,24 @@ class ChatViewModel(
                 )
             )
             sending = false
+        }
+    }
+
+    /**
+     * Sambungkan ulang akun ini sekarang (dipakai tombol "Sambungkan
+     * ulang" setelah koneksi putus, misalnya proxy tiba-tiba lepas).
+     * Berhasil: pesan error hilang. Gagal: error diganti pesan barunya.
+     */
+    fun reconnect() {
+        val acc = account ?: return
+        if (reconnecting) return
+        reconnecting = true
+        viewModelScope.launch {
+            when (val result = repository.reconnect(acc)) {
+                is ApiResult.Ok -> error = null
+                is ApiResult.Err -> error = result.message
+            }
+            reconnecting = false
         }
     }
 

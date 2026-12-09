@@ -78,6 +78,7 @@ import com.museholder.app.data.GroupStore
 import com.museholder.app.data.LibraryItem
 import com.museholder.app.data.LibraryStore
 import com.museholder.app.data.LibraryType
+import com.museholder.app.data.ConnectionMode
 import com.museholder.app.data.ThemeMode
 import com.museholder.app.data.formatLibraryDate
 import com.museholder.app.data.formatSize
@@ -106,6 +107,8 @@ fun LibraryScreen(
     libraryStore: LibraryStore,
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
+    connectionMode: ConnectionMode,
+    onConnectionModeChange: (ConnectionMode) -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -179,6 +182,32 @@ fun LibraryScreen(
                 }
             }
 
+            // ---- Sambungan ----
+            item {
+                SettingCard(title = "Sambungan") {
+                    Text(
+                        "Kalau proxy tiba-tiba lepas, koneksi ke Muse ikut putus. " +
+                            "Otomatis: aplikasi nyambung ulang sendiri. Manual: aplikasi " +
+                            "diam sampai kamu pencet \"Sambungkan ulang\" di layar chat.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ThemeModeChip(
+                            label = "Otomatis",
+                            selected = connectionMode == ConnectionMode.OTOMATIS,
+                            onClick = { onConnectionModeChange(ConnectionMode.OTOMATIS) }
+                        )
+                        ThemeModeChip(
+                            label = "Manual",
+                            selected = connectionMode == ConnectionMode.MANUAL,
+                            onClick = { onConnectionModeChange(ConnectionMode.MANUAL) }
+                        )
+                    }
+                }
+            }
+
             // ---- Library ----
             item {
                 SettingCard(title = "Library") {
@@ -214,14 +243,14 @@ fun LibraryScreen(
                             label = "Semua",
                             count = vm.countFor(null),
                             selected = vm.filter == null,
-                            onClick = { vm.setFilter(null) }
+                            onClick = { vm.applyFilter(null) }
                         )
                         LibraryType.entries.forEach { type ->
                             LibraryFilterChip(
                                 label = type.label,
                                 count = vm.countFor(type),
                                 selected = vm.filter == type,
-                                onClick = { vm.setFilter(type) }
+                                onClick = { vm.applyFilter(type) }
                             )
                         }
                     }

@@ -19,6 +19,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.museholder.app.MuseHolderApp
 import com.museholder.app.data.ChatRepository
+import com.museholder.app.data.ConnectionMode
 import com.museholder.app.data.GroupStore
 import com.museholder.app.data.LibraryStore
 import com.museholder.app.data.MuseApiClient
@@ -41,7 +42,9 @@ object Routes {
 @Composable
 fun AppNav(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
-    onThemeModeChange: (ThemeMode) -> Unit = {}
+    onThemeModeChange: (ThemeMode) -> Unit = {},
+    connectionMode: ConnectionMode = ConnectionMode.OTOMATIS,
+    onConnectionModeChange: (ConnectionMode) -> Unit = {}
 ) {
     val navController = rememberNavController()
     val context = LocalContext.current
@@ -71,10 +74,13 @@ fun AppNav(
 
     val app = context.applicationContext as MuseHolderApp
     val store = app.accountStore
-    val chatRepository = remember { ChatRepository(context.applicationContext) }
+    // Satu MuseApiClient dipakai bareng chat biasa, grup, dan library:
+    // satu gateway per akun di seluruh aplikasi.
+    val apiClient = remember { MuseApiClient() }
+    apiClient.autoReconnect = connectionMode == ConnectionMode.OTOMATIS
+    val chatRepository = remember { ChatRepository(context.applicationContext, apiClient) }
     val groupStore = remember { GroupStore(context.applicationContext) }
     val libraryStore = remember { LibraryStore(context.applicationContext) }
-    val apiClient = remember { MuseApiClient() }
 
     NavHost(navController = navController, startDestination = Routes.DASHBOARD) {
         composable(Routes.DASHBOARD) {
@@ -151,6 +157,8 @@ fun AppNav(
                 libraryStore = libraryStore,
                 themeMode = themeMode,
                 onThemeModeChange = onThemeModeChange,
+                connectionMode = connectionMode,
+                onConnectionModeChange = onConnectionModeChange,
                 onBack = { navController.popBackStack() }
             )
         }
