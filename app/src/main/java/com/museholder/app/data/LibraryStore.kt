@@ -1,12 +1,17 @@
 package com.museholder.app.data
 
+import android.content.ContentResolver
 import android.content.Context
+import android.database.Cursor
+import android.net.Uri
+import android.provider.OpenableColumns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.net.URLDecoder
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -226,22 +231,27 @@ class LibraryStore(private val context: Context) {
     }
 
     /**
-     * Klasifikasi URL dari ekstensi path-nya; null kalau bukan media/file
-     * yang dikenal (mis. tautan web biasa — tidak diunduh).
+     * Klasifikasi dari ekstensi file; null kalau bukan media/file yang
+     * dikenal (mis. tautan web biasa — tidak diunduh).
      */
-    private fun classifyUrl(url: String): Pair<LibraryType, String>? {
-        val path = url.substringBefore('?').substringBefore('#')
-        val ext = path.substringAfterLast('.', "").lowercase()
-        if (ext.isBlank()) return null
-        val type = when (ext) {
+    private fun classifyExtension(ext: String): LibraryType? {
+        return when (ext.lowercase()) {
             "png", "jpg", "jpeg", "webp", "gif", "bmp" -> LibraryType.GAMBAR
             "mp4", "webm", "mov", "mkv", "avi" -> LibraryType.VIDEO
             "mp3", "wav", "ogg", "m4a", "flac" -> LibraryType.AUDIO
             "pdf", "doc", "docx", "txt", "md" -> LibraryType.DOKUMEN
             "zip", "rar", "7z", "apk", "epub", "csv", "xls", "xlsx", "ppt", "pptx" ->
                 LibraryType.FILE
-            else -> return null
+            else -> null
         }
+    }
+
+    /** Klasifikasi URL dari ekstensi path-nya; null kalau bukan media/file. */
+    private fun classifyUrl(url: String): Pair<LibraryType, String>? {
+        val path = url.substringBefore('?').substringBefore('#')
+        val ext = path.substringAfterLast('.', "").lowercase()
+        if (ext.isBlank()) return null
+        val type = classifyExtension(ext) ?: return null
         return type to ext
     }
 
@@ -312,6 +322,144 @@ class LibraryStore(private val context: Context) {
             cleaned
         } else {
             "$cleaned.$ext"
+        }
+    }
+
+    // -- impor dari HP (Bagikan / Tambah media) ------------------------------
+
+    /**
+     * Simpan satu file yang dibagikan dari aplikasi lain (Galeri,
+     * Telegram, browser) atau dipilih lewat "Tambah media" ke library.
+     * Mengembalikan 1 kalau tersimpan, 0 kalau gagal atau jenisnya
+     * tidak dikenal. File disalin ke penyimpanan internal aplikasi,
+     * jadi tetap ada walau file aslinya dihapus dari HP.
+     * Berjalan di thread IO pemanggil; jangan dipanggil dari UI thread.
+     */
+    fun importUri(uri: Uri, resolver: ContentResolver): Int {
+        val displayName = queryDisplayName(resolver, uri) ?: "media"
+        val mime = try {
+            resolver.getType(uri)
+        } catch (_: Exception) {
+            null
+        }
+        val ext = extensionFrom(displayName, mime) ?: return 0
+        val type = classifyExtension(ext) ?: return 0
+        return try {
+            val input: InputStream = resolver.openInputStream(uri) ?: return 0
+            val fileName = "${UUID.randomUUID()}.$ext"
+            val outFile = File(dir, fileName)
+            var total = 0L
+            input.use { stream ->
+                FileOutputStream(outFile).use { output ->
+                    val buffer = ByteArray(32 * 1024)
+                    while (true) {
+                        val read = stream.read(buffer)
+                        if (read < 0) break
+                        total += read
+                        if (total > maxDownloadBytes) {
+                            outFile.delete()
+                            return 0
+                        }
+                        output.write(buffer, 0, read)
+                    }
+                }
+            }
+            if (total == 0L) {
+                outFile.delete()
+                return 0
+            }
+            val cleanName = displayName
+                .replace(Regex("[^A-Za-z0-9._\\- ]"), "_").take(80)
+            val item = LibraryItem(
+                name = if (cleanName.substringAfterLast('.', "")
+                        .equals(ext, ignoreCase = true)
+                ) cleanName else "$cleanName.$ext",
+                type = type,
+                sizeBytes = total,
+                accountName = "Dari HP",
+                sourceUrl = "dibagikan://$fileName",
+                fileName = fileName
+            )
+            val items = listItems().toMutableList().apply { add(item) }
+            saveIndex(items)
+            1
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    /**
+     * Teks yang dibagikan dari aplikasi lain: kalau di dalamnya ada
+     * tautan media (gambar/video/file), unduh tautan itu ke library.
+     * Mengembalikan jumlah media baru yang tersimpan.
+     */
+    fun importSharedText(text: String): Int {
+        val urls = extractMediaUrls(text)
+        if (urls.isEmpty()) return 0
+        val knownUrls = listItems().map { it.sourceUrl }.toSet()
+        val items = listItems().toMutableList()
+        var added = 0
+        for (url in urls) {
+            if (url in knownUrls || items.any { it.sourceUrl == url }) continue
+            downloadUrl(url, "Dibagikan", plainClient)?.let { item ->
+                items += item
+                added++
+            }
+        }
+        if (added > 0) saveIndex(items)
+        return added
+    }
+
+    private fun queryDisplayName(resolver: ContentResolver, uri: Uri): String? {
+        return try {
+            var cursor: Cursor? = null
+            try {
+                cursor = resolver.query(
+                    uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null
+                )
+                if (cursor != null && cursor.moveToFirst()) {
+                    cursor.getString(0)
+                } else {
+                    uri.lastPathSegment?.substringAfterLast('/')
+                }
+            } finally {
+                cursor?.close()
+            }
+        } catch (_: Exception) {
+            uri.lastPathSegment?.substringAfterLast('/')
+        }
+    }
+
+    /** Ekstensi dari nama file, atau ditebak dari MIME type. */
+    private fun extensionFrom(displayName: String, mime: String?): String? {
+        val fromName = displayName.substringAfterLast('.', "").lowercase()
+        if (fromName.isNotBlank() && fromName != displayName.lowercase()) return fromName
+        return mimeToExt(mime)
+    }
+
+    private fun mimeToExt(mime: String?): String? {
+        return when (mime?.lowercase()) {
+            "image/png" -> "png"
+            "image/jpeg" -> "jpg"
+            "image/webp" -> "webp"
+            "image/gif" -> "gif"
+            "image/bmp" -> "bmp"
+            "video/mp4" -> "mp4"
+            "video/webm" -> "webm"
+            "video/quicktime" -> "mov"
+            "video/x-matroska" -> "mkv"
+            "video/x-msvideo" -> "avi"
+            "audio/mpeg" -> "mp3"
+            "audio/wav", "audio/x-wav" -> "wav"
+            "audio/ogg" -> "ogg"
+            "audio/mp4" -> "m4a"
+            "audio/flac" -> "flac"
+            "application/pdf" -> "pdf"
+            "text/plain" -> "txt"
+            "text/markdown" -> "md"
+            "application/zip" -> "zip"
+            "application/epub+zip" -> "epub"
+            else -> null
         }
     }
 }

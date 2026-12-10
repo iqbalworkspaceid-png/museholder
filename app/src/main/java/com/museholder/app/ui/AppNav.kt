@@ -1,9 +1,11 @@
 package com.museholder.app.ui
 
 import android.app.Activity
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,12 +48,28 @@ fun AppNav(
     connectionMode: ConnectionMode = ConnectionMode.OTOMATIS,
     onConnectionModeChange: (ConnectionMode) -> Unit = {},
     disguiseDevice: Boolean = true,
-    onDisguiseDeviceChange: (Boolean) -> Unit = {}
+    onDisguiseDeviceChange: (Boolean) -> Unit = {},
+    /** File yang dibagikan dari aplikasi lain (Bagikan ke My.Muse). */
+    sharedUris: List<Uri> = emptyList(),
+    /** Teks yang dibagikan dari aplikasi lain. */
+    sharedText: String? = null,
+    /** Dipanggil setelah file/teks yang dibagikan selesai diproses. */
+    onSharedConsumed: () -> Unit = {}
 ) {
     val navController = rememberNavController()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var backPressedOnce by remember { mutableStateOf(false) }
+
+    // Ada file/teks yang dibagikan dari aplikasi lain: buka Library supaya
+    // langsung tersimpan di sana. Jangan dobel kalau sudah di Library.
+    LaunchedEffect(sharedUris, sharedText) {
+        if (sharedUris.isNotEmpty() || sharedText != null) {
+            if (navController.currentDestination?.route != Routes.LIBRARY) {
+                navController.navigate(Routes.LIBRARY)
+            }
+        }
+    }
 
     // Tombol kembali HP: mundur mengikuti urutan layar sampai halaman utama.
     // Di halaman utama, sekali tekan tidak langsung keluar — tekan 2x baru keluar.
@@ -164,7 +182,10 @@ fun AppNav(
                 onConnectionModeChange = onConnectionModeChange,
                 disguiseDevice = disguiseDevice,
                 onDisguiseDeviceChange = onDisguiseDeviceChange,
-                onBack = { navController.popBackStack() }
+                onBack = { navController.popBackStack() },
+                sharedUris = sharedUris,
+                sharedText = sharedText,
+                onSharedConsumed = onSharedConsumed
             )
         }
     }

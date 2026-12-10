@@ -6,6 +6,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -28,6 +30,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Delete
@@ -55,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -112,7 +116,13 @@ fun LibraryScreen(
     onConnectionModeChange: (ConnectionMode) -> Unit,
     disguiseDevice: Boolean,
     onDisguiseDeviceChange: (Boolean) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    /** File yang baru dibagikan dari aplikasi lain (Bagikan ke My.Muse). */
+    sharedUris: List<Uri> = emptyList(),
+    /** Teks yang baru dibagikan dari aplikasi lain. */
+    sharedText: String? = null,
+    /** Dipanggil setelah file/teks yang dibagikan selesai diproses. */
+    onSharedConsumed: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val vm: LibraryViewModel = viewModel(
@@ -122,6 +132,25 @@ fun LibraryScreen(
     )
     var itemToDelete by remember { mutableStateOf<LibraryItem?>(null) }
     var previewItem by remember { mutableStateOf<LibraryItem?>(null) }
+
+    // File/teks yang dibagikan dari aplikasi lain: simpan ke library
+    // begitu layar ini dibuka, lalu bersihkan supaya tidak dobel.
+    LaunchedEffect(sharedUris, sharedText) {
+        if (sharedUris.isNotEmpty()) {
+            vm.importUris(sharedUris, context.contentResolver)
+            onSharedConsumed()
+        } else if (sharedText != null) {
+            vm.importSharedText(sharedText)
+            onSharedConsumed()
+        }
+    }
+
+    // Pilih file dari HP untuk disimpan ke library.
+    val pickMedia = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetMultipleContents()
+    ) { uris ->
+        if (uris.isNotEmpty()) vm.importUris(uris, context.contentResolver)
+    }
 
     Scaffold(
         topBar = {
@@ -247,20 +276,38 @@ fun LibraryScreen(
                 SettingCard(title = "Library") {
                     Text(
                         "Semua file dari semua akun, kayak library di Muse. " +
-                            "Ketuk item untuk lihat pratinjaunya.",
+                            "Bisa juga dari Galeri atau Telegram lewat " +
+                            "\"Bagikan → My.Muse\", atau pilih langsung dari HP.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(12.dp))
-                    Button(
-                        onClick = { vm.collect() },
-                        enabled = !vm.collecting
-                    ) {
-                        Icon(Icons.Default.Download, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (vm.collecting) "Mengumpulkan…" else "Kumpulkan dari chat")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { vm.collect() },
+                            enabled = !vm.collecting
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (vm.collecting) "Mengumpulkan…" else "Kumpulkan dari chat")
+                        }
+                        OutlinedButton(
+                            onClick = { pickMedia.launch("*/*") }
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Tambah media")
+                        }
                     }
                     vm.collectMessage?.let { message ->
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    vm.importMessage?.let { message ->
                         Spacer(Modifier.height(8.dp))
                         Text(
                             message,
@@ -315,7 +362,9 @@ fun LibraryScreen(
                         Text(
                             "Belum ada media dari balasan chat. Tekan " +
                                 "\"Kumpulkan dari chat\" untuk mencari gambar, " +
-                                "video, dan file di riwayat obrolanmu.",
+                                "video, dan file di riwayat obrolanmu — atau " +
+                                "\"Tambah media\" untuk memilih file dari HP, " +
+                                "atau \"Bagikan → My.Muse\" dari Galeri dan Telegram.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

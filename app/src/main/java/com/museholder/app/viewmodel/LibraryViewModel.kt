@@ -44,6 +44,10 @@ class LibraryViewModel(
     var collectMessage by mutableStateOf<String?>(null)
         private set
 
+    /** Pesan hasil impor terakhir (atau null kalau belum ada). */
+    var importMessage by mutableStateOf<String?>(null)
+        private set
+
     /** Byte yang dipakai library (file yang masih ada di disk). */
     var usedBytes by mutableStateOf(0L)
         private set
@@ -111,8 +115,40 @@ class LibraryViewModel(
         }
     }
 
+    /** Simpan file yang dibagikan/dipilih dari HP ke library. */
+    fun importUris(uris: List<android.net.Uri>, resolver: android.content.ContentResolver) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val added = withContext(Dispatchers.IO) {
+                uris.sumOf { libraryStore.importUri(it, resolver) }
+            }
+            refresh()
+            importMessage = if (added > 0) {
+                "$added media disimpan ke library."
+            } else {
+                "File tidak bisa disimpan ke library — jenisnya mungkin tidak dikenal."
+            }
+        }
+    }
+
+    /** Simpan tautan media dari teks yang dibagikan ke library. */
+    fun importSharedText(text: String) {
+        viewModelScope.launch {
+            val added = withContext(Dispatchers.IO) {
+                libraryStore.importSharedText(text)
+            }
+            refresh()
+            importMessage = if (added > 0) {
+                "$added media disimpan ke library."
+            } else {
+                "Tidak ada tautan media di teks yang dibagikan."
+            }
+        }
+    }
+
     fun clearMessage() {
         collectMessage = null
+        importMessage = null
     }
 }
 
