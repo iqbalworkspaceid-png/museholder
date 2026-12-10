@@ -53,7 +53,8 @@ import com.museholder.app.data.MuseApiConfig
 fun WebViewScreen(
     store: AccountStore,
     accountId: String,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    disguiseDevice: Boolean = true
 ) {
     val account = remember(accountId) { store.getAccount(accountId) }
     var webView by remember { mutableStateOf<WebView?>(null) }
@@ -101,6 +102,13 @@ fun WebViewScreen(
                 WebView(context).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    // Samarkan perangkat: user agent generik tanpa model
+                    // HP, supaya sesi login dari WebView tidak tampil
+                    // sebagai "POCO F3" di menu Aktivitas login Meta.
+                    if (disguiseDevice) {
+                        settings.userAgentString =
+                            MuseApiConfig.GENERIC_MOBILE_USER_AGENT
+                    }
                     webViewClient = object : WebViewClient() {
                         // Inject on every load (started AND finished — the
                         // page is an SPA, and early injection catches
@@ -129,6 +137,15 @@ fun WebViewScreen(
                     }
                     loadUrl(MuseApiConfig.WEB_CHAT_URL)
                     webView = this
+                }
+            },
+            update = { view ->
+                // Terapkan sakelar samarkan perangkat ke WebView yang
+                // sudah jalan (berlaku untuk pemuatan halaman berikutnya).
+                view.settings.userAgentString = if (disguiseDevice) {
+                    MuseApiConfig.GENERIC_MOBILE_USER_AGENT
+                } else {
+                    null
                 }
             },
             modifier = Modifier

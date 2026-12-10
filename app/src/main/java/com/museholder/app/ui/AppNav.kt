@@ -44,7 +44,9 @@ fun AppNav(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     onThemeModeChange: (ThemeMode) -> Unit = {},
     connectionMode: ConnectionMode = ConnectionMode.OTOMATIS,
-    onConnectionModeChange: (ConnectionMode) -> Unit = {}
+    onConnectionModeChange: (ConnectionMode) -> Unit = {},
+    disguiseDevice: Boolean = true,
+    onDisguiseDeviceChange: (Boolean) -> Unit = {}
 ) {
     val navController = rememberNavController()
     val context = LocalContext.current
@@ -124,7 +126,8 @@ fun AppNav(
             WebViewScreen(
                 store = store,
                 accountId = accountId,
-                onBack = { navController.popBackStack() }
+                onBack = { navController.popBackStack() },
+                disguiseDevice = disguiseDevice
             )
         }
         composable(Routes.CREATE_GROUP) {
@@ -159,6 +162,8 @@ fun AppNav(
                 onThemeModeChange = onThemeModeChange,
                 connectionMode = connectionMode,
                 onConnectionModeChange = onConnectionModeChange,
+                disguiseDevice = disguiseDevice,
+                onDisguiseDeviceChange = onDisguiseDeviceChange,
                 onBack = { navController.popBackStack() }
             )
         }

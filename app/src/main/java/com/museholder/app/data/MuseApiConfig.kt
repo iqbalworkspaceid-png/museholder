@@ -71,4 +71,14 @@ object MuseApiConfig {
     const val USER_AGENT =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
+
+    /**
+     * User agent Chrome Android generik TANPA model perangkat, untuk
+     * WebView saat "Samarkan perangkat" menyala. Tampilannya tetap
+     * situs seluler (bukan desktop), tapi Meta tidak lagi melihat
+     * model HP (misalnya "POCO F3") di daftar sesi login.
+     */
+    const val GENERIC_MOBILE_USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36"
 }

@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.museholder.app.data.ConnectionModeStore
+import com.museholder.app.data.DeviceDisguiseStore
 import com.museholder.app.data.ThemeModeStore
 import com.museholder.app.ui.AppNav
 import com.museholder.app.ui.theme.MuseHolderTheme
@@ -20,6 +21,9 @@ class MainActivity : ComponentActivity() {
             var connectionMode by remember {
                 mutableStateOf(ConnectionModeStore.getMode(this))
             }
+            var disguiseDevice by remember {
+                mutableStateOf(DeviceDisguiseStore.isEnabled(this))
+            }
             MuseHolderTheme(mode = themeMode) {
                 AppNav(
                     themeMode = themeMode,
@@ -31,6 +35,11 @@ class MainActivity : ComponentActivity() {
                     onConnectionModeChange = { mode ->
                         ConnectionModeStore.setMode(this, mode)
                         connectionMode = mode
+                    },
+                    disguiseDevice = disguiseDevice,
+                    onDisguiseDeviceChange = { enabled ->
+                        DeviceDisguiseStore.setEnabled(this, enabled)
+                        disguiseDevice = enabled
                     }
                 )
             }

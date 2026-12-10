@@ -50,6 +50,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -109,6 +110,8 @@ fun LibraryScreen(
     onThemeModeChange: (ThemeMode) -> Unit,
     connectionMode: ConnectionMode,
     onConnectionModeChange: (ConnectionMode) -> Unit,
+    disguiseDevice: Boolean,
+    onDisguiseDeviceChange: (Boolean) -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -179,6 +182,37 @@ fun LibraryScreen(
                             onClick = { onThemeModeChange(ThemeMode.DARK) }
                         )
                     }
+                }
+            }
+
+            // ---- Perangkat ----
+            item {
+                SettingCard(title = "Perangkat") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Samarkan perangkat",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = disguiseDevice,
+                            onCheckedChange = onDisguiseDeviceChange
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Saat menyala, WebView memakai identitas Android generik " +
+                            "tanpa model HP, jadi sesi login dari aplikasi tidak " +
+                            "tampil sebagai \"POCO F3\" di menu Aktivitas login Meta. " +
+                            "Hanya berlaku untuk login baru; sesi lama tetap tampil " +
+                            "sampai logout atau kedaluwarsa.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 
