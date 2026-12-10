@@ -102,13 +102,17 @@ fun DashboardScreen(
             TopAppBar(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        // Ikon aplikasi (pixel-art) seperti di pratinjau:
-                        // ikon launcher yang sama dengan di layar utama HP.
+                        // Ikon aplikasi (pixel-art) seperti di pratinjau.
+                        // PENTING: pakai PNG foreground langsung, BUKAN
+                        // R.mipmap.ic_launcher — ikon launcher di API 26+
+                        // adalah AdaptiveIconDrawable (XML) dan
+                        // painterResource tidak bisa memuatnya, aplikasi
+                        // langsung crash saat Beranda dibuka (build #11).
                         Image(
-                            painter = painterResource(id = R.mipmap.ic_launcher),
+                            painter = painterResource(id = R.drawable.ic_launcher_foreground),
                             contentDescription = "Ikon My.Muse",
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .clip(RoundedCornerShape(12.dp))
                         )
                         Spacer(Modifier.width(12.dp))
